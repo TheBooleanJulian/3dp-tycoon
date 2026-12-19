@@ -20,7 +20,7 @@
   // Hourly; the backup itself runs once per UTC day.
   "triggers": { "crons": ["0 * * * *"] },
   // After apply.mjs + `provision.mjs <supabase.env> tycoon_3dp <out dir>` in thebooleanjulian-db:
-  // "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "<3dp-tycoon-db id from provision.mjs>" }],
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "d6de16a1e17c47878112f0dcbf852907" }],
   // Overrides the *.thebooleanjulian.dev wildcard (Zeabur). Rollback: remove and redeploy.
   "routes": [{ "pattern": "3dp-tycoon.thebooleanjulian.dev", "custom_domain": true }],
   "observability": { "enabled": true }
