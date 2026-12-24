@@ -1,7 +1,7 @@
 // ========================
 // GAME DATA
 // ========================
-const VERSION = '1.13.0';
+const VERSION = '1.14.0';
 
 // PRODUCT_BASES are the 20 "common" items — the plain, baseline version of each category.
 // Each one also spawns 4 variant tiers (see PRODUCT_VARIANTS below) so that almost no two
@@ -576,8 +576,11 @@ let frameHandle;
 
 function startLoop() {
   lastTick = performance.now();
+  cancelAnimationFrame(frameHandle); // never two loops at once
   frameHandle = requestAnimationFrame(loop);
 }
+
+function stopLoop() { cancelAnimationFrame(frameHandle); }
 
 function loop(now) {
   const dt = Math.min((now - lastTick) / 1000, 5);
@@ -2448,26 +2451,38 @@ function saveGame(silent) {
   try {
     const data = JSON.stringify(G);
     localStorage.setItem('3dp_tycoon_save', data);
+    shell.saved();
     if (!silent) toast('💾 Game saved!', 'success');
   } catch(e) {
+    shell.saved(false);
     toast('⚠️ Save failed! ' + e.message, 'error');
   }
   syncCloudSave(true); // best-effort, silent — no-op if no cloud code is linked
+}
+
+// Switches to a loaded save. A damaged one throws and leaves the current shop as it was.
+function adoptSave(saved) {
+  const was = [G, printerId, stationId, orderId];
+  try {
+    if (!saved || !Array.isArray(saved.printers) || !Array.isArray(saved.activeOrders)) throw new Error('not a 3DP Tycoon save');
+    G = saved;
+    migrateState(G);
+    G.incomeRate = 0;
+    G.incomeSamples = [];
+    printerId = Math.max(...G.printers.map(p=>p.id), 0);
+    stationId = Math.max(...G.processingStations.map(s=>s.id), 0);
+    orderId = Math.max(...G.activeOrders.map(o=>o.id), 0);
+  } catch(e) {
+    [G, printerId, stationId, orderId] = was;
+    throw e;
+  }
 }
 
 function loadGame() {
   try {
     const data = localStorage.getItem('3dp_tycoon_save');
     if (!data) return false;
-    const saved = JSON.parse(data);
-    G = saved;
-    migrateState(G);
-    G.incomeRate = 0;
-    G.incomeSamples = [];
-    // Migrate printerId
-    printerId = Math.max(...G.printers.map(p=>p.id), 0);
-    stationId = Math.max(...G.processingStations.map(s=>s.id), 0);
-    orderId = Math.max(...G.activeOrders.map(o=>o.id), 0);
+    adoptSave(JSON.parse(data));
     return true;
   } catch(e) {
     console.error('Load failed', e);
@@ -2475,21 +2490,11 @@ function loadGame() {
   }
 }
 
-function loadGameFromSplash() {
-  if (loadGame()) {
-    document.getElementById('splash').classList.add('hidden');
-    startLoop();
-    render();
-    toast('📂 Game loaded!', 'success');
-  } else {
-    toast('No save found!', 'error');
-  }
-}
-
 function resetConfirm() {
   if (confirm('⚠️ RESET GAME?\n\nThis deletes ALL progress. This cannot be undone.\n\nHold SHIFT and click OK to confirm.')) {
     if (confirm('Are you absolutely sure? All your printers, money, and upgrades will be lost!')) {
       localStorage.removeItem('3dp_tycoon_save');
+      playing = false; stopLoop(); G = null; // or leaving the page would save it again
       location.reload();
     }
   }
@@ -2509,14 +2514,7 @@ function exportSave() {
 
 function importSave(b64) {
   try {
-    const data = JSON.parse(atob(b64));
-    G = data;
-    migrateState(G);
-    G.incomeRate = 0;
-    G.incomeSamples = [];
-    printerId = Math.max(...G.printers.map(p=>p.id), 0);
-    stationId = Math.max(...G.processingStations.map(s=>s.id), 0);
-    orderId = Math.max(...G.activeOrders.map(o=>o.id), 0);
+    adoptSave(JSON.parse(atob(b64)));
     toast('📂 Save imported!', 'success');
     lastTabRender = 0;
     return true;
@@ -2526,18 +2524,18 @@ function importSave(b64) {
   }
 }
 
+// True when loading another save won't lose a shop the player still wants.
+function okToReplace(where) {
+  const now = keptShop();
+  return !now || confirm(`This replaces ${now} in this browser with the save from ${where}.\n\nExport ${now} first if you want to keep it. Replace it?`);
+}
+
 function importSaveFromPrompt() {
   const code = prompt('Paste your save code:');
-  if (!code) return;
-  if (!importSave(code.trim())) return;
-  const splash = document.getElementById('splash');
-  const onSplash = splash && !splash.classList.contains('hidden');
-  if (onSplash) {
-    splash.classList.add('hidden');
-    setTimeout(() => splash.remove(), 700);
-    startLoop();
-  }
+  if (!code || !okToReplace('that code') || !importSave(code.trim())) return false;
+  saveGame(true);
   render();
+  return true;
 }
 
 // ========================
@@ -2548,7 +2546,14 @@ function importSaveFromPrompt() {
 const CLOUD_CODE_KEY = '3dp_cloud_code';
 const CLOUD_AVAILABLE = typeof location !== 'undefined' && /^https?:$/.test(location.protocol);
 
-function getCloudCode() { return localStorage.getItem(CLOUD_CODE_KEY) || ''; }
+let cloudFailed = false; // the last sync
+function getCloudCode() { try { return localStorage.getItem(CLOUD_CODE_KEY) || ''; } catch { return ''; } }
+
+// Where the shop is kept, in plain words. The code itself works like a password, so it isn't shown here.
+function savePlace() {
+  if (!getCloudCode()) return 'Saved in this browser only. To play elsewhere, link a cloud save or export a save code.';
+  return cloudFailed ? 'Saved in this browser. The last copy to the cloud failed.' : 'Saved in this browser and copied to your cloud save.';
+}
 
 function updateCloudStatusUI() {
   const status = document.getElementById('cloud-status');
@@ -2592,32 +2597,28 @@ async function syncCloudSave(silent) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: G }),
     });
+    cloudFailed = !res.ok;
     if (res.ok) { if (!silent) toast('☁ Synced to the cloud!', 'success'); }
     else if (!silent) toast('☁ Cloud sync failed.', 'warning');
   } catch (e) {
+    cloudFailed = true;
     if (!silent) toast('☁ Cloud sync failed: ' + e.message, 'warning');
   }
 }
 
 // Pulls a save down by code and switches to it, linking this browser to that code going
-// forward. `presetCode` lets the splash-screen flow skip the prompt (it already asked).
+// forward. 
 async function linkCloudCode(presetCode) {
   if (!CLOUD_AVAILABLE) { toast('☁ Cloud save needs the hosted version of the game, not a local file.', 'warning'); return false; }
   const code = (presetCode || prompt('Enter your cloud save code:') || '').trim().toUpperCase();
   if (!code) return false;
-  if (G && !confirm('⚠️ Loading this cloud code will OVERWRITE your current game as soon as it next saves/syncs.\n\nContinue?')) return false;
+  if (!okToReplace('the cloud')) return false;
   try {
     const res = await fetch('/api/save/' + code);
     if (res.status === 404) { toast('☁ No cloud save found for that code.', 'error'); return false; }
     if (!res.ok) { toast('☁ Failed to load that cloud save.', 'error'); return false; }
     const { data } = await res.json();
-    G = data;
-    migrateState(G);
-    G.incomeRate = 0;
-    G.incomeSamples = [];
-    printerId = Math.max(...G.printers.map(p=>p.id), 0);
-    stationId = Math.max(...G.processingStations.map(s=>s.id), 0);
-    orderId = Math.max(...G.activeOrders.map(o=>o.id), 0);
+    adoptSave(data);
     localStorage.setItem(CLOUD_CODE_KEY, code);
     saveGame(true);
     updateCloudStatusUI();
@@ -2634,19 +2635,6 @@ function unlinkCloudSave() {
   localStorage.removeItem(CLOUD_CODE_KEY);
   updateCloudStatusUI();
   toast('☁ Unlinked — this save will no longer auto-sync to the cloud.', 'info');
-}
-
-// Splash-screen entry point — prompts once, then reuses linkCloudCode()'s fetch/migrate logic
-// instead of duplicating it, same pattern as importSaveFromPrompt().
-async function loadCloudFromSplash() {
-  const code = (prompt('Enter your cloud save code:') || '').trim().toUpperCase();
-  if (!code) return;
-  const ok = await linkCloudCode(code);
-  if (!ok) return;
-  const splash = document.getElementById('splash');
-  splash.classList.add('hidden');
-  setTimeout(() => splash.remove(), 700);
-  startLoop();
 }
 
 // ========================
@@ -2711,77 +2699,6 @@ const UI_SCALE_KEY = '3dp_ui_scale';
 const GITHUB_REPO_URL = 'https://github.com/TheBooleanJulian/3dp-tycoon';
 const GITHUB_PROFILE_URL = 'https://github.com/TheBooleanJulian';
 
-// Condensed in-game copy of the README changelog — most recent first. Kept short (one line per
-// change) since the full detailed history lives in README.md; this is just enough to answer
-// "what's new" without leaving the game.
-const CHANGELOG = [
-  { version:'1.13.0', notes:[
-    'Server: cloud saves are now snapshotted automatically once a day, with a dev-only rollback API to restore a single save or the whole table from any recent backup (no player-facing changes)',
-  ]},
-  { version:'1.12.1', notes:[
-    'Fixed the always-visible printer sidebar pushing the main gameplay area off-screen on mobile — it now stacks as a compact horizontal strip above the content below ~720px wide',
-  ]},
-  { version:'1.12.0', notes:[
-    'Added optional ☁ Cloud Save — link your save to a short code and load it on any other browser/device, auto-syncing from then on',
-    'Requires a Postgres-linked server deployment; degrades to a clear message everywhere else (no crashes, no broken buttons)',
-  ]},
-  { version:'1.11.0', notes:[
-    'Added a progress bar toward the next Scale Up right on the prestige card',
-    'New 💠 Prestigium meta-currency: earned on every Scale Up (more for waiting longer past the requirement), never lost to a reset',
-    'New 10-node Prestigium tech tree (permanent starting bonuses, permanent value/speed, lower Scale Up requirement, bigger future payouts, and more) — survives every future Scale Up',
-  ]},
-  { version:'1.10.1', notes:[
-    'Added an in-game 📖 GUIDE (top-right HUD) covering how to play, printers, products, materials, workshop space, exhibitions, the Finishing Studio, workforce, marketing, commissions, bulk orders, random events, and keyboard shortcuts — no need to read the README',
-  ]},
-  { version:'1.10.0', notes:[
-    'Multi-colour nozzle upgrades (Dual/Quad-Colour Nozzle Head) and multi-colour print value bonus',
-    'Filament Recycler upgrade recovers a % of filament from failed prints',
-    'Bulk orders are now accepted as standing goals — build toward them instead of needing stock upfront; track them under ACTIVE ORDERS',
-    'Filament auto-resupply threshold and buy amount are now user-adjustable in Automation',
-    'Added live print ETA to printer cards and the sidebar',
-    'Bender 3 Clone additional units now cost $189 (first one is still free)',
-    '9 new tech tree nodes, 2 new automation modules, and 2 new staff roles (Procurement Manager, Floor Supervisor)',
-    '10 new hard-to-earn achievements',
-    'Passive follower growth over time once Social Media Presence is researched',
-    'More random event variety, including new speed buffs/debuffs',
-    'Exhibitions: removed the hard follower cap (payoff now scales with progress) and added 4 new exhibition types',
-    'Added a first-time tutorial walkthrough for new players',
-    'Splash screen: "START NEW CAREER" / "Continue as <shop name>"',
-  ]},
-  { version:'1.9.0', notes:[
-    'Node-based tech tree for Upgrades, with more research nodes',
-    'Always-visible sidebar showing every printer\'s live print status',
-    'Filament stock section moved above Buy Printers; added a spool graphic that visibly drains',
-    'Added Pink and Cyan filament colours; Carbon Fiber Composite is now black-only',
-    'Floating value text now appears for purchases too, not just sales',
-    'Scrolling customer comments/reviews feed under Marketing',
-    'Settings menu now includes changelog, GitHub link, and credit',
-  ]},
-  { version:'1.8.0', notes:[
-    'Buffs/debuffs bar under the HUD with live countdowns',
-    'Settings menu: Save/Export/Import moved out of the HUD, plus light/dark theme and UI scale',
-    'Removed the HUD "+ FILAMENT" quick-buy button',
-  ]},
-  { version:'1.7.1', notes:[
-    'Lowered CraftBazaar Shop\'s cost so it\'s reachable within ~20 LIQUIDATE sales',
-    'Fixed a rare boot-loading-bar crash that could freeze the splash screen',
-  ]},
-  { version:'1.7.0', notes:[
-    'Filament stock and inventory are now tracked per material AND per colour, discretely priced',
-    'Manual SELL replaced with passive demand-driven sales, plus a LIQUIDATE action for instant cash',
-    'Automation reachable earlier and cheaper; added custom commissions and more random events',
-    'Added lifetime successful/failed print mass stats',
-  ]},
-  { version:'1.6.0', notes:[
-    'Replaced innerHTML rebuilds with a DOM-morphing renderer, fixing render-tearing bugs',
-  ]},
-  { version:'1.5.0', notes:[
-    'Expanded from 20 to 100 products via base×variant tiers',
-  ]},
-  { version:'1.4.0', notes:[
-    'Added filament materials and colours, loaded independently per printer',
-  ]},
-];
 
 // ========================
 // IN-GAME GUIDE (condensed from README, for players who never see GitHub)
@@ -2849,7 +2766,7 @@ const GUIDE_SECTIONS = [
   { icon:'🎲', title:'RANDOM EVENTS', html:`<p>Beyond bulk orders, exhibitions, and commissions, your shop is subject to periodic random swings — filament discounts/price hikes, equipment malfunctions or freshly-serviced nozzles (fail-rate up/down), press features or viral screenshots (followers), rave reviews/trending hashtags/shipping delays (demand), and firmware tweaks/maintenance days (print speed). Active ones show as chips with a countdown under the top HUD.</p>` },
   { icon:'⬆️', title:'SCALE UP & PRESTIGIUM', html:`<p>Once your lifetime earnings hit the requirement (Upgrades tab), Scale Up resets your printers, upgrades, and stock in exchange for a permanent earnings multiplier — plus 💠 <strong>Prestigium</strong>, a currency that's never lost to a reset.</p>
   <p>Spend Prestigium on its own permanent tech tree (also on the Upgrades tab, below Scale Up) — starting cash/filament, permanent value/speed bonuses, a lower Scale Up requirement, bigger future Prestigium payouts, and more. Every node you research there stays researched through every future Scale Up. The longer you run past the requirement before cashing in, the more Prestigium that Scale Up pays out.</p>` },
-  { icon:'☁️', title:'CLOUD SAVE', html:`<p>Your save always lives in this browser's local storage first. If the game is running on a server with cloud save configured, the Settings menu also lets you <strong>CREATE CLOUD SAVE</strong> to upload your current progress and get a short code back — enter that code with <strong>LOAD FROM CODE</strong> (Settings, or the splash screen) on any other browser/device to pick up where you left off. Once linked, every save/autosave also pushes to the cloud automatically. Anyone with the code can load or overwrite that save, so treat it like a password.</p>` },
+  { icon:'☁️', title:'CLOUD SAVE', html:`<p>Your save always lives in this browser's local storage first. If the game is running on a server with cloud save configured, 💾 SAVES also lets you <strong>CREATE CLOUD SAVE</strong> to upload your current progress and get a short code back — enter that code with <strong>LOAD FROM CODE</strong> (💾 SAVES, or the main menu) on any other browser/device to pick up where you left off. Once linked, every save/autosave also pushes to the cloud automatically. Anyone with the code can load or overwrite that save, so treat it like a password.</p>` },
   { icon:'🔑', title:'KEYBOARD SHORTCUTS', html:`<table class="guide-table"><tr><th>Key</th><th>Action</th></tr>
   <tr><td><span class="guide-key">\`</span></td><td>Open debug console</td></tr>
   <tr><td><span class="guide-key">1–6</span></td><td>Switch tabs (Printers, Products, Upgrades, Automation, Studio, Stats)</td></tr>
@@ -2880,22 +2797,6 @@ function openSettings() {
   updateCloudStatusUI();
 }
 
-function toggleChangelog() {
-  const box = document.getElementById('changelog-box');
-  if (!box) return;
-  const opening = !box.classList.contains('open');
-  box.classList.toggle('open');
-  if (opening && !box.dataset.filled) {
-    box.dataset.filled = '1';
-    box.innerHTML = CHANGELOG.map(entry => `
-      <div class="changelog-entry">
-        <div class="changelog-version">v${entry.version}</div>
-        <ul class="changelog-notes">${entry.notes.map(n => `<li>${n}</li>`).join('')}</ul>
-      </div>
-    `).join('');
-  }
-}
-
 function closeSettings() {
   document.getElementById('settings-modal').classList.remove('open');
 }
@@ -2903,29 +2804,17 @@ function closeSettings() {
 function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem(THEME_KEY, theme);
-  updateThemeButtons(theme);
-}
-
-function updateThemeButtons(theme) {
-  const darkBtn = document.getElementById('theme-btn-dark');
-  const lightBtn = document.getElementById('theme-btn-light');
-  if (darkBtn) darkBtn.classList.toggle('active', theme === 'dark');
-  if (lightBtn) lightBtn.classList.toggle('active', theme === 'light');
 }
 
 function setUIScale(pct) {
   const scale = Math.max(80, Math.min(150, Number(pct) || 100));
   const wrap = document.getElementById('app-scale-wrap');
-  if (wrap) wrap.style.zoom = (scale / 100);
+  if (wrap) wrap.style.zoom = `calc(${scale / 100} * var(--tbj-text, 1))`; // Text size in Settings counts too
   localStorage.setItem(UI_SCALE_KEY, String(scale));
-  const label = document.getElementById('ui-scale-label');
-  if (label) label.textContent = scale + '%';
-  const slider = document.getElementById('ui-scale-slider');
-  if (slider && Number(slider.value) !== scale) slider.value = scale;
 }
 
 // Applied as early as possible (this script runs synchronously at parse time, before the
-// splash screen is shown) so there's no flash of the wrong theme/scale on load.
+// main menu is shown) so there's no flash of the wrong theme/scale on load.
 function initSettings() {
   const theme = localStorage.getItem(THEME_KEY) || 'dark';
   setTheme(theme);
@@ -3096,77 +2985,107 @@ function fmtPlaytime(s) {
 // ========================
 // TUTORIAL (first-time players only, on a brand new game)
 // ========================
-const TUTORIAL_SEEN_KEY = '3dp_tutorial_seen';
+const TUTORIAL_SEEN_KEY = '3dp_tutorial_seen'; // from before the shared shell kept this
 const TUTORIAL_STEPS = [
-  { title:'👋 WELCOME TO 3DP TYCOON', body:'You\'re starting with one free printer, $50, and a bit of black PLA. Turn that into a printing empire, one sale at a time.' },
-  { title:'🖨️ THE PRINTERS TAB', body:'Pick what to print, which material and colour to load, then hit ▶ PRINT. Watch the progress bar and ETA — a failed print wastes filament, so check the fail-risk stats before buying a new machine.' },
-  { title:'📦 SELLING YOUR STOCK', body:'Finished prints land in your PRODUCTS tab. LIQUIDATE cashes a stack out instantly below market rate — your day-one cash flow. Research CraftBazaar Shop (Upgrades tab) to unlock customers buying automatically over time, for full price.' },
-  { title:'🔬 UPGRADES & 🤖 AUTOMATION', body:'The Upgrades tab is a branching tech tree — research speed, efficiency, and business nodes to boost everything you do. The Automation tab lets you buy modules that run your shop hands-free while you\'re away.' },
-  { title:'🎬 THE STUDIO TAB', body:'Hire workers (or buy robots for no ongoing wages) to run your Finishing Studio and post marketing timelapses automatically. Keep an eye on the buffs/debuffs bar under the top HUD — random events swing your fortunes both ways.' },
-  { title:'🚀 YOU\'RE READY', body:'Everything else — bulk orders, exhibitions, custom commissions — will introduce itself as it comes up. Forgot something? Click 📖 GUIDE in the top-right any time for the full rundown. Good luck out there!' },
+  { title: 'Welcome', text: "You start with one printer, $50 and a bit of black PLA. Turn that into a printing empire, one sale at a time." },
+  { title: 'Printers', text: 'Pick what to print, the material and the colour, then press PRINT. A failed print wastes filament, so check the fail risk.', target: '#tab-btn-printers' },
+  { title: 'Selling', text: 'Finished prints land in Products. LIQUIDATE sells a stack at once, below market rate. Research CraftBazaar Shop to sell at full price over time.', target: '#tab-btn-products' },
+  { title: 'Upgrades', text: 'A tech tree for speed, efficiency and business. Automation, next to it, runs the shop hands-free.', target: '#tab-btn-upgrades' },
+  { title: 'Studio', text: 'Hire workers for finishing and marketing. Watch the bar under the top row: random events swing your fortunes both ways.', target: '#tab-btn-studio' },
+  { title: 'Need a break?', text: 'MENU pauses the shop. GUIDE has the full rundown.', target: '#menu-btn' },
 ];
-let tutorialStep = 0;
 
-function maybeShowTutorial() {
-  if (localStorage.getItem(TUTORIAL_SEEN_KEY)) return;
-  tutorialStep = 0;
-  renderTutorialStep();
-  document.getElementById('tutorial-modal').classList.add('open');
+// ========================
+// MAIN MENU, SETTINGS, NEWS AND PAUSE
+// These come from the shell every TheBooleanJulian game shares (shell/, never edited here).
+// ========================
+let playing = false;
+
+// Name of the shop a new or loaded game would replace, or ''.
+function keptShop() {
+  if (G) return G.shopName || 'your shop';
+  try { const saved = JSON.parse(localStorage.getItem('3dp_tycoon_save')); return saved ? saved.shopName || 'your shop' : ''; } catch { return ''; }
 }
 
-function renderTutorialStep() {
-  const step = TUTORIAL_STEPS[tutorialStep];
-  document.getElementById('tutorial-title').textContent = step.title;
-  document.getElementById('tutorial-body').textContent = step.body;
-  document.getElementById('tutorial-dots').innerHTML = TUTORIAL_STEPS.map((_, i) => `<span class="tutorial-dot${i===tutorialStep?' active':''}"></span>`).join('');
-  document.getElementById('tutorial-next-btn').textContent = tutorialStep === TUTORIAL_STEPS.length - 1 ? "LET'S GO! 🖨️" : 'NEXT ▶';
-}
-
-function nextTutorialStep() {
-  tutorialStep++;
-  if (tutorialStep >= TUTORIAL_STEPS.length) { closeTutorial(); return; }
-  renderTutorialStep();
-}
-
-function skipTutorial() { closeTutorial(); }
-
-function closeTutorial() {
-  localStorage.setItem(TUTORIAL_SEEN_KEY, '1');
-  document.getElementById('tutorial-modal').classList.remove('open');
-}
-
-function startGame() {
-  // Guard against silently overwriting an existing save — e.g. if the player reloaded the page
-  // (splash always shows on load) and clicked START PRINTING instead of Continue Saved Game.
-  if (localStorage.getItem('3dp_tycoon_save')) {
-    const proceed = confirm('⚠️ You already have a saved game in this browser.\n\nStarting a new game will permanently OVERWRITE it as soon as autosave runs — this cannot be undone.\n\nClick Cancel, then use "📂 Continue Saved Game" instead if you want to keep your progress.\n\nStart a brand new game anyway?');
-    if (!proceed) return;
-  }
-  const nameInput = document.getElementById('shop-name-input');
-  const shopName = nameInput.value.trim() || 'MY PRINT SHOP';
-  G = defaultState(shopName.toUpperCase());
-  document.getElementById('splash').classList.add('hidden');
-  setTimeout(() => document.getElementById('splash').remove(), 700);
+function enterShop() {
+  playing = true;
+  document.getElementById('title-art').hidden = true;
+  document.getElementById('app-scale-wrap').inert = false;
   startLoop();
+  render();
+}
+
+// A game from the menu's Import or Load cloud save: back to the menu if nothing was loaded.
+function loadFromMenu(loaded) {
+  if (loaded) enterShop(); else shell.menu();
+}
+
+function modalOpen() { return document.querySelector('#bulk-modal.open,#expo-modal.open,#commission-modal.open,#settings-modal.open,#guide-modal.open'); }
+
+const shell = TBJShell.create({
+  id: '3dp-tycoon', title: '3DP Tycoon', version: VERSION, repo: 'TheBooleanJulian/3dp-tycoon', news: 'news.json',
+  tagline: 'Build your 3D printing empire from a single bedroom printer.',
+  sound: [], graphics: false, autosaves: true, // no sound and no 3D picture, so no settings for them
+  playLabel: 'New shop',
+  play: () => {
+    const now = keptShop(), warning = document.getElementById('new-shop-warning');
+    warning.hidden = !now;
+    warning.textContent = now && `This replaces ${now} in this browser${getCloudCode() ? ' and in your cloud save' : ''}. It can't be undone.`;
+    document.getElementById('new-shop-start').textContent = now ? 'Replace and start' : 'Start printing';
+    document.getElementById('new-shop').showModal();
+  },
+  continue: () => {
+    const now = keptShop();
+    return now && { label: now, run: () => {
+      if (G || loadGame()) enterShop();
+      else { alert("This save can't be read. It hasn't been changed."); shell.menu(); }
+    } };
+  },
+  menu: [
+    { id: 'import', label: 'Import save code', run: () => loadFromMenu(importSaveFromPrompt()) },
+    { id: 'cloud', label: 'Load cloud save', run: () => linkCloudCode().then(loadFromMenu) },
+  ],
+  aside: () => keptShop() ? [savePlace()] : ['Your shop is saved in this browser. You can link a cloud save once you play.'],
+  onMenu: () => { playing = false; stopLoop(); document.getElementById('title-art').hidden = false; document.getElementById('app-scale-wrap').inert = true; },
+  options: () => [
+    { type: 'choice', label: 'Theme', value: document.documentElement.dataset.theme, choices: [['dark', 'Dark'], ['light', 'Light']], set: setTheme },
+    { type: 'range', label: 'Game size', value: Number(localStorage.getItem(UI_SCALE_KEY)) || 100, min: 80, max: 150, step: 5, show: v => `${v}%`, set: setUIScale },
+  ],
+  controls: ['Printers', 'Products', 'Upgrades', 'Automation', 'Studio', 'Stats'].map((name, i) => ({ id: name.toLowerCase(), label: `${name} tab`, keys: [`Digit${i + 1}`] })),
+  pause: {
+    can: () => playing && !modalOpen(),
+    stop: () => { stopLoop(); saveGame(true); },
+    go: () => { if (playing) startLoop(); },
+    extra: () => [{ label: 'Saves and cloud', run: openSettings }],
+    quit: () => shell.menu(),
+  },
+  tutorial: TUTORIAL_STEPS,
+  credits: () => [Object.assign(document.createElement('p'), { textContent: savePlace() }), Object.assign(document.createElement('p'), { textContent: 'Press ` in a game for the debug console.' })],
+});
+try { if (localStorage.getItem(TUTORIAL_SEEN_KEY) && !localStorage.getItem('tbj.3dp-tycoon.taught')) localStorage.setItem('tbj.3dp-tycoon.taught', 'true'); } catch { /* no storage */ }
+
+const newShop = document.getElementById('new-shop');
+newShop.addEventListener('close', () => {
+  if (newShop.returnValue !== 'start') { shell.menu(); return; }
+  G = defaultState((document.getElementById('shop-name-input').value.trim() || 'MY PRINT SHOP').toUpperCase());
+  enterShop();
   toast('🖨️ Welcome to 3DP Tycoon! Start printing to earn money.', 'info', 5000);
   saveGame(true);
-  maybeShowTutorial();
-}
+  shell.coach();
+});
+newShop.addEventListener('cancel', () => { newShop.returnValue = ''; });
+document.getElementById('new-shop-back').addEventListener('click', () => newShop.close('back'));
 
 // Keyboard shortcuts
 document.addEventListener('keydown', e => {
+  if (!playing) return;
   if (e.key === '`') {
     e.preventDefault();
     toggleDebug();
   }
-  // Don't intercept when typing in inputs
-  if (e.target.tagName === 'INPUT') return;
-  if (e.key === '1') switchTab('printers');
-  if (e.key === '2') switchTab('products');
-  if (e.key === '3') switchTab('upgrades');
-  if (e.key === '4') switchTab('automation');
-  if (e.key === '5') switchTab('studio');
-  if (e.key === '6') switchTab('stats');
+  if (e.key === 'Escape' && document.querySelector('#guide-modal.open,#settings-modal.open')) { e.preventDefault(); closeGuide(); closeSettings(); }
+  const tab = shell.key(e); // null while typing or with a menu open
+  if (tab) switchTab(tab);
   if (e.key === 's' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveGame(); }
 });
 
@@ -3179,51 +3098,4 @@ window.addEventListener('beforeunload', () => {
   if (G) saveGame(true);
 });
 
-// Check for existing save on load
-window.addEventListener('load', () => {
-  const raw = localStorage.getItem('3dp_tycoon_save');
-  if (raw) {
-    let saveName = 'Saved Game';
-    try { saveName = JSON.parse(raw).shopName || saveName; } catch(e) {}
-    const loadBtn = document.getElementById('splash-continue-btn');
-    loadBtn.textContent = `📂 Continue as ${saveName}`;
-    loadBtn.style.display = '';
-    loadBtn.style.borderColor = 'var(--green)';
-    loadBtn.style.color = 'var(--green)';
-  }
-  runBootLoadingBar();
-});
-
-// Cosmetic boot-up loading bar over the hero art — there's nothing to actually load
-// (single-file game), so this is pure polish before revealing the start form.
-const BOOT_MESSAGES = [
-  [0,   'WARMING UP THE EXTRUDER...'],
-  [30,  'LOADING FILAMENT SPOOLS...'],
-  [60,  'CALIBRATING BED...'],
-  [85,  'SLICING MODELS...'],
-];
-function runBootLoadingBar() {
-  const fill = document.getElementById('splash-loading-fill');
-  const label = document.getElementById('splash-loading-label');
-  const loading = document.getElementById('splash-loading');
-  const ready = document.getElementById('splash-ready');
-  const duration = 1200;
-  const start = performance.now();
-  function frame(now) {
-    // Clamp to 0 — the timestamp requestAnimationFrame hands the callback can, on the very
-    // first frame, be marginally earlier than the performance.now() read that set `start`
-    // (a real browser scheduling quirk), producing a negative pct that would otherwise fail
-    // to match BOOT_MESSAGES' 0% threshold and crash on `msg[1]` below.
-    const pct = Math.max(0, Math.min(100, ((now - start) / duration) * 100));
-    fill.style.width = pct + '%';
-    const msg = BOOT_MESSAGES.filter(([at]) => pct >= at).pop();
-    label.textContent = `${msg[1]} ${Math.floor(pct)}%`;
-    if (pct < 100) {
-      requestAnimationFrame(frame);
-    } else {
-      loading.style.display = 'none';
-      ready.classList.add('shown');
-    }
-  }
-  requestAnimationFrame(frame);
-}
+shell.start();

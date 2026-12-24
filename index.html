@@ -5,33 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>3DP Tycoon — Build Your Print Empire</title>
 <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="shell/tbj-shell.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-<!-- Splash Screen -->
-<div id="splash">
-  <div class="splash-logo">🖨️</div>
-  <div class="splash-title"><span>3DP</span> TYCOON</div>
-  <div class="splash-sub">Build your 3D printing empire from a single bedroom printer</div>
+<script src="shell/tbj-splash.js"></script>
+<script src="build.js"></script>
+<script src="shell/tbj-shell.js" data-game="3dp-tycoon" data-version="v1.14.0 ({build})"></script>
+<!-- Key art behind the main menu -->
+<div id="title-art" aria-hidden="true"></div>
 
-  <div class="splash-loading" id="splash-loading">
-    <div class="splash-loading-track"><div class="splash-loading-fill" id="splash-loading-fill"></div></div>
-    <div class="splash-loading-label" id="splash-loading-label">WARMING UP THE EXTRUDER... 0%</div>
-  </div>
+<dialog id="new-shop" aria-labelledby="new-shop-title">
+  <form method="dialog">
+    <h2 id="new-shop-title">New shop</h2>
+    <label for="shop-name-input">Name your print shop</label>
+    <input class="splash-input" id="shop-name-input" placeholder="My print shop" maxlength="28" autocomplete="off">
+    <p id="new-shop-warning" hidden></p>
+    <div class="modal-btns"><button class="btn btn-ghost" id="new-shop-back" type="button">Back</button><button class="btn btn-primary" id="new-shop-start" value="start">Start printing</button></div>
+  </form>
+</dialog>
 
-  <div class="splash-ready" id="splash-ready">
-    <input class="splash-input" id="shop-name-input" placeholder="Name your print shop..." maxlength="28">
-    <button class="splash-btn" onclick="startGame()">START NEW CAREER</button>
-    <button class="splash-load" id="splash-continue-btn" onclick="loadGameFromSplash()" style="display:none">📂 Load Saved Game</button>
-    <button class="splash-load" onclick="importSaveFromPrompt()">⬇ Import Save Code</button>
-    <button class="splash-load" onclick="loadCloudFromSplash()">☁ Load Cloud Save</button>
-    <div class="tip">💾 Saves are stored locally in this browser by default — a different browser, device, or private/incognito window won't see them unless you link a ☁ Cloud Save (Settings menu, once in-game) or use EXPORT/IMPORT to move one manually.</div>
-    <div class="tip">Press ` (backtick) to open debug console</div>
-  </div>
-</div>
-
-<div id="app-scale-wrap">
+<div id="app-scale-wrap" inert>
 
 <!-- HUD -->
 <header id="hud">
@@ -68,7 +63,8 @@
   </div>
   <div class="hud-right">
     <button class="btn-hud" onclick="openGuide()" title="In-game guide — how to play, printers, materials, and more">📖 GUIDE</button>
-    <button class="btn-hud" onclick="openSettings()" title="Settings — save, export/import, theme, UI scale">⚙ SETTINGS</button>
+    <button class="btn-hud" onclick="openSettings()" title="Save, export, import and cloud saves">💾 SAVES</button>
+    <button class="btn-hud" id="menu-btn" onclick="shell.pause()" title="Pause (Esc)">☰ MENU</button>
   </div>
 </header>
 
@@ -223,47 +219,16 @@
   </div>
 </div>
 
-<!-- Tutorial Modal (new players only) -->
-<div id="tutorial-modal">
-  <div class="modal-box tutorial-box">
-    <div class="modal-title" id="tutorial-title">👋 WELCOME</div>
-    <div class="modal-body" id="tutorial-body">Welcome!</div>
-    <div class="tutorial-dots" id="tutorial-dots"></div>
-    <div class="modal-btns">
-      <button class="btn btn-ghost" onclick="skipTutorial()">SKIP</button>
-      <button class="btn btn-primary" onclick="nextTutorialStep()" id="tutorial-next-btn">NEXT ▶</button>
-    </div>
-  </div>
-</div>
-
 <!-- Settings Modal -->
 <div id="settings-modal">
   <div class="modal-box settings-box">
-    <div class="modal-title">⚙ SETTINGS</div>
-
-    <div class="settings-row">
-      <span class="settings-label">Theme</span>
-      <div class="theme-toggle">
-        <button class="btn btn-ghost btn-sm" id="theme-btn-dark" onclick="setTheme('dark')">🌙 Dark</button>
-        <button class="btn btn-ghost btn-sm" id="theme-btn-light" onclick="setTheme('light')">☀️ Light</button>
-      </div>
-    </div>
-
-    <div class="settings-row">
-      <span class="settings-label">UI Scale</span>
-      <div class="settings-scale-control">
-        <input type="range" id="ui-scale-slider" min="80" max="150" step="5" oninput="setUIScale(this.value)">
-        <span id="ui-scale-label" class="settings-scale-label">100%</span>
-      </div>
-    </div>
-
-    <div class="settings-divider"></div>
+    <div class="modal-title">💾 SAVES AND CLOUD</div>
 
     <div class="settings-row-actions">
       <button class="btn-hud" onclick="saveGame()" title="Saves locally in this browser, and also pushes to the cloud if you've linked a Cloud Save code below.">💾 SAVE (LOCAL BROWSER)</button>
     </div>
     <div class="settings-row-actions">
-      <button class="btn-hud" onclick="exportSave()" title="Copy a portable save code to your clipboard — your only backup, since saves don't sync to any server">⬆ EXPORT</button>
+      <button class="btn-hud" onclick="exportSave()" title="Copy a portable save code to your clipboard — a backup you can keep anywhere">⬆ EXPORT</button>
       <button class="btn-hud" onclick="importSaveFromPrompt()" title="Paste a save code to restore or transfer a save">⬇ IMPORT</button>
     </div>
 
@@ -289,12 +254,6 @@
     </div>
 
     <div class="settings-divider"></div>
-
-    <div class="settings-row-actions">
-      <button class="btn-hud" onclick="toggleChangelog()">📋 CHANGELOG</button>
-      <a class="btn-hud" href="https://github.com/TheBooleanJulian/3dp-tycoon" target="_blank" rel="noopener">🔗 GITHUB REPO</a>
-    </div>
-    <div id="changelog-box" class="changelog-box"></div>
 
     <div class="settings-credit">Built by <a href="https://github.com/TheBooleanJulian" target="_blank" rel="noopener">@TheBooleanJulian</a></div>
 
