@@ -8,7 +8,7 @@
 
 An idle incremental business simulator where you grow a home-based 3D printing operation into a full manufacturing empire.
 
-![Version](https://img.shields.io/badge/version-1.13.0-00D4C8)
+![Version](https://img.shields.io/badge/version-1.14.0-00D4C8)
 ![JavaScript](https://img.shields.io/badge/-JavaScript-F7DF1E?logo=javascript&logoColor=black)
 ![Node.js](https://img.shields.io/badge/-Node.js-339933?logo=node.js&logoColor=white)
 ![License](https://img.shields.io/badge/license-AGPLv3%20%2B%20Commercial-00D4C8.svg)
@@ -60,7 +60,7 @@ An idle incremental business simulator where you grow a home-based 3D printing o
 - **💠 Prestigium meta-currency** — earned on every Scale Up (more for waiting longer past the requirement) and spent on its own 10-node permanent tech tree that survives every future reset
 - **Save export/import** — clipboard-based base64 save codes alongside `localStorage` auto-save
 - **☁ Cloud Save** (optional) — link a save to a short code and pick it up on any other browser/device, auto-syncing from then on; needs a Postgres-linked deployment, degrades gracefully to local-only saves otherwise
-- **⚙ Settings menu** — save/export/import, a light/dark theme toggle, a UI scale slider, an in-game changelog, and a GitHub link, all persisted locally
+- **💾 SAVES** — save/export/import, a light/dark theme toggle, a UI scale slider, an in-game changelog, and a GitHub link, all persisted locally
 - **📖 In-game guide** — a condensed how-to-play reference covering every system, opened straight from the HUD
 - **Buffs & debuffs bar** — every active timed effect (viral/publicity boosts, random-event swings) shown live under the HUD with a countdown, instead of only appearing as a toast
 - **Node-based tech tree** — Upgrades are laid out as connected nodes that branch rightward by prerequisite, across 34 research nodes in 5 trees
@@ -68,6 +68,10 @@ An idle incremental business simulator where you grow a home-based 3D printing o
 - **Scrolling customer feed** — a cosmetic marquee of customer comments/reviews under Marketing
 
 ## 📸 Screenshots
+
+![Main menu](docs/screenshots/menu.jpg)
+
+![Printers tab](docs/screenshots/printers.jpg)
 
 ![The Printers tab — a multi-printer workshop mid-print, each loaded with a different material and colour](assets/hero2.png)
 
@@ -250,6 +254,8 @@ Then open `http://localhost:3000` (or whichever port `server.js` binds) in your 
 |-- index.html       # Markup only — links game.js and styles.css
 |-- game.js          # Entire game — UI rendering, logic, state
 |-- styles.css       # All styling
+|-- shell/           # Main menu, settings, news and pause: copied from thebooleanjulian-games, never edited here
+|-- news.json        # News shown in the menu; add an entry with every release
 |-- server.js        # Static file server for local runs (also serves assets/*)
 |-- worker/          # Production: Cloudflare Worker (cloud save API + daily backups) and its tests
 |-- wrangler.jsonc   # Worker config; .assetsignore keeps everything but the game unserved
@@ -290,11 +296,11 @@ Push to GitHub and enable Pages for the `main` branch.
 
 - **Auto-saves** every 60 seconds
 - **Auto-saves** on tab close / page hide
-- Manual save with `Ctrl+S`, or **💾 SAVE** in the ⚙ Settings menu (HUD)
+- Manual save with `Ctrl+S`, or **💾 SAVE** in the 💾 SAVES (HUD)
 - Save data is stored in the browser's `localStorage` first, always — that part never needs a server
 - ⚠️ **No cross-device/cross-browser sync by default.** A different browser, a different device, a private/incognito window, or clearing site data will not see an existing local save. Deploying new versions of the game is safe (it doesn't touch anyone's `localStorage`), but switching domains/ports, or the player clearing their browser data, will orphan it.
-- Use **⬆ EXPORT** (⚙ Settings menu, or the `EXPORT` debug code) to copy a portable base64 save code to your clipboard, and **⬇ IMPORT** (⚙ Settings menu, splash-screen button, or `IMPORT` debug code) to restore it — a manual, one-off way to back up a save or move it to another browser/device
-- **☁ Cloud Save** (optional, requires a Postgres-linked deployment — see Deployment above): **CREATE CLOUD SAVE** (⚙ Settings menu) uploads your current save and gives you back a short code (10 characters, e.g. `7WGD-DDWD-2U`-style but unhyphenated). Enter that code with **🔗 LOAD FROM CODE** (Settings, or **☁ Load Cloud Save** on the splash screen) on any other browser/device to pick it up — from then on, every save/autosave on that browser also pushes to the cloud automatically. **⚠️ Treat a cloud save code like a password** — anyone who has it can load *or overwrite* that save; there's no account/login layer behind it, by design (see the trade-offs below).
+- Use **⬆ EXPORT** (💾 SAVES, or the `EXPORT` debug code) to copy a portable base64 save code to your clipboard, and **⬇ IMPORT** (💾 SAVES, splash-screen button, or `IMPORT` debug code) to restore it — a manual, one-off way to back up a save or move it to another browser/device
+- **☁ Cloud Save** (optional, requires a Postgres-linked deployment — see Deployment above): **CREATE CLOUD SAVE** (💾 SAVES) uploads your current save and gives you back a short code (10 characters, e.g. `7WGD-DDWD-2U`-style but unhyphenated). Enter that code with **🔗 LOAD FROM CODE** (Settings, or **☁ Load Cloud Save** on the splash screen) on any other browser/device to pick it up — from then on, every save/autosave on that browser also pushes to the cloud automatically. **⚠️ Treat a cloud save code like a password** — anyone who has it can load *or overwrite* that save; there's no account/login layer behind it, by design (see the trade-offs below).
   - **Why a code instead of accounts:** no signup/login friction, no password to forget, and it keeps the project dependency-free of any third-party auth provider. The trade-off is that a leaked code is a full read/write credential with no recovery mechanism.
   - Cloud saves are stored as a single `cloud_saves` table (`code TEXT PRIMARY KEY`, `data JSONB`, `updated_at TIMESTAMPTZ`) — last write wins, same as local autosave.
   - The API (`/api/save/new` to create, `GET /api/save/:code` to fetch, `PUT /api/save/:code` to overwrite) is rate-limited per IP and caps upload size at 1MB.
@@ -320,6 +326,13 @@ Versioning follows `MAJOR.MINOR.PATCH`: **major** bumps for breaking/structural 
 ### Unreleased — hosting
 - Moved from Zeabur to Cloudflare Workers (`worker/`): same game files, same cloud-save and admin API, backups on a Cron Trigger; cloud saves move to the shared Supabase project (`tycoon_3dp` schema). The server code and docs are no longer publicly downloadable from the site.
 - No player-facing changes
+
+### v1.14.0
+- Main menu, pause and news from the shell shared by every TheBooleanJulian game; changelog, theme and UI scale moved there from the old Settings window, which is now **💾 SAVES**
+- **☰ MENU** or Esc pauses the shop. Quitting to the menu saves it, and Continue carries on
+- Says plainly whether a shop is saved in this browser only or in the cloud too, and when the last copy to the cloud failed
+- Asks before a new shop, an imported code or a cloud save replaces the shop in this browser
+- Fixed: a damaged save or save code could replace the current shop; RESET GAME could be undone by the save made while leaving the page
 
 ### v1.13.0
 - Cloud saves are now backed up automatically once per UTC day into a `cloud_save_backups` table, with configurable retention (`BACKUP_RETENTION_DAYS`, default 30)
@@ -370,7 +383,7 @@ Versioning follows `MAJOR.MINOR.PATCH`: **major** bumps for breaking/structural 
 ### v1.8.0
 - Added a live buffs/debuffs bar under the HUD showing every active timed effect (publicity/viral boost, and the three random-event multipliers) with an icon, description, and countdown, instead of only surfacing them as a one-off toast
 - Removed the "+ FILAMENT" HUD quick-buy button — filament is bought from the per-material grid in the Printers tab, which already supports choosing a colour
-- Moved SAVE, EXPORT, and IMPORT (and Reset Game) out of the HUD into a new ⚙ Settings menu
+- Moved SAVE, EXPORT, and IMPORT (and Reset Game) out of the HUD into a new 💾 SAVES
 - Added a light/dark theme toggle and a UI scale slider (80–150%) to the new Settings menu, both persisted in `localStorage` independent of your save
 
 ### v1.7.1
